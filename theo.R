@@ -1,73 +1,99 @@
-
-
+library(ggplot2)
 load("data/GermanCredit.rda")
 
 nb_eval <- 100
-nb_classif <- 2 
-error_matrix <- matrix(NA, nb_eval, nb_classif)
+error_matrix <- matrix(NA, nb_eval, 2)
 colnames(error_matrix) <- c("MAX priori", "GLM")
 
-levels(GermanCredit$Purpose)
+# --- 1. INITIALISATION DES COMPTEURS (POUR LES 2 MODÈLES) ---
+# Compteurs pour GLM
+glm_counts <- c(VP=0, FP=0, VN=0, FN=0)
+# Compteurs pour Max A Priori
+max_counts <- c(VP=0, FP=0, VN=0, FN=0)
 
 for (num_eval in 1:nb_eval) {
   
+  # Découpage
   tr <- sample(1:nrow(GermanCredit), as.integer(0.7*nrow(GermanCredit)))
   train <- GermanCredit[tr,]
   test <- GermanCredit[-tr,]
   ytrue <- test$Class
-  train_size <- nrow(train)
   test_size <- nrow(test)
   
-  ###################### Max à priori ###################### 
-  
+  # ==================== A. MAX A PRIORI ====================
   bads <- sum(train$Class == "Bad")
   goods <- sum(train$Class == "Good")
   
+  # Prédiction naïve (tout le monde dans la classe majoritaire)
   if (bads > goods) {
-    ypred = rep("Bad", test_size)
+    ypred_max = rep("Bad", test_size)
   } else {
-    ypred = rep("Good", test_size)
-  } 
+    ypred_max = rep("Good", test_size)
+  }
   
-  VP <- sum(ytrue=="Good" & ypred=="Good")
-  FP <- sum(ytrue=="Bad" & ypred=="Good")
-  VN <- sum(ytrue=="Bad" & ypred=="Bad")
-  FN <- sum(ytrue=="Good" & ypred=="Bad")
-  VP/(VP + FN) # taux de vrais positifs LOO 
-  FP/(FP + VN) # taux de faux positifs LOO
+  # Calcul erreur
+  error_matrix[num_eval, 1] <- sum(ytrue != ypred_max)/length(ypred_max)
   
-  sum(ytrue == ypred)/length(ypred)
-  
-  error <- sum(ytrue != ypred)/length(ypred)
-  
-  error_matrix[num_eval, 1] <- error
+  # Accumulation Confusion Max Priori
+  max_counts['VP'] <- max_counts['VP'] + sum(ytrue=="Good" & ypred_max=="Good")
+  max_counts['FP'] <- max_counts['FP'] + sum(ytrue=="Bad" & ypred_max=="Good")
+  max_counts['VN'] <- max_counts['VN'] + sum(ytrue=="Bad" & ypred_max=="Bad")
+  max_counts['FN'] <- max_counts['FN'] + sum(ytrue=="Good" & ypred_max=="Bad")
   
   
-  ###################### GLM ###################### 
+  # ==================== B. GLM ====================
+  g <- glm(Class~ ., data=train, family=binomial)
+  ypred_prob <- predict(g, newdata=test, type="response")
+  ypred_glm <- ifelse(ypred_prob > 0.5, "Good", "Bad")
   
-  g <- glm(Class~ ., data = train, family=binomial) # generalized linear model
-  coef(g) # coefficients du score linéaire
+  # Calcul erreur
+  error_matrix[num_eval, 2] <- sum(ytrue != ypred_glm)/length(ypred_glm)
   
-  
-  ypred <- predict(g, newdata = test, type = "response")
-  ypred <- ifelse(ypred > 0.5, "Good", "Bad")
-  
-  VP <- sum(ytrue=="Good" & ypred=="Good")
-  FP <- sum(ytrue=="Bad" & ypred=="Good")
-  VN <- sum(ytrue=="Bad" & ypred=="Bad")
-  FN <- sum(ytrue=="Good" & ypred=="Bad")
-  VP/(VP + FN) # taux de vrais positifs LOO 
-  FP/(FP + VN) # taux de faux positifs LOO
-  
-  sum(ytrue == ypred)/length(ypred)
-  
-  error <- sum(ytrue != ypred)/length(ypred)
-  error_matrix[num_eval, 2] <- error
-  
+  # Accumulation Confusion GLM
+  glm_counts['VP'] <- glm_counts['VP'] + sum(ytrue=="Good" & ypred_glm=="Good")
+  glm_counts['FP'] <- glm_counts['FP'] + sum(ytrue=="Bad" & ypred_glm=="Good")
+  glm_counts['VN'] <- glm_counts['VN'] + sum(ytrue=="Bad" & ypred_glm=="Bad")
+  glm_counts['FN'] <- glm_counts['FN'] + sum(ytrue=="Good" & ypred_glm=="Bad")
 }
 
+# --- 2. PRÉPARATION DES DONNÉES POUR LE GRAPHIQUE ---
 
-boxplot(error_matrix, ylab="Taux d'erreur sur le dataset test", col=2,
-        main=sprintf("nb_eval=%.0f découpages apprentissage/test", nb_eval), cex.main=1)
+# Fonction pour créer un dataframe propre à partir des compteurs
+create_cm_data <- function(counts, model_name) {
+  # Moyenne des comptes
+  avg_counts <- round(counts / nb_eval)
+  
+  data.frame(
+    Reference = factor(c("Good", "Bad", "Good", "Bad"), levels = c("Good", "Bad")),
+    Prediction = factor(c("Good", "Good", "Bad", "Bad"), levels = c("Good", "Bad")),
+    Freq = c(avg_counts['VP'], avg_counts['FP'], avg_counts['FN'], avg_counts['VN']), # Ordre important!
+    Model = model_name
+  )
+}
 
+# On crée les deux tableaux et on les colle ensemble
+df_max <- create_cm_data(max_counts, "1. Max A Priori (Naïf)")
+df_glm <- create_cm_data(glm_counts, "2. GLM (Logistique)")
+df_final <- rbind(df_max, df_glm)
 
+# --- 3. AFFICHAGE DU GRAPHIQUE COMPARATIF ---
+
+ggplot(df_final, aes(x = Prediction, y = Reference, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Freq), color = "white", size = 8, fontface = "bold") +
+  scale_fill_gradient(low = "#ffcccc", high = "#cc0000") +
+  # C'est ici que la magie opère : on sépare par Modèle
+  facet_wrap(~Model) + 
+  labs(title = "Comparaison des Matrices de Confusion",
+       subtitle = paste("Moyenne sur", nb_eval, "itérations"),
+       x = "Prédiction",
+       y = "Réalité") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face="bold", size=16),
+        strip.text = element_text(size=14, face="bold"), # Taille des titres de panneaux
+        axis.text = element_text(size=12))
+
+# --- 4. BOXPLOT DES ERREURS (Toujours utile) ---
+boxplot(error_matrix, col=c("lightgray", "lightblue"),
+        main="Comparaison des Taux d'Erreur Globaux", ylab="Taux d'erreur")
+grid()
